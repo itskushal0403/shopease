@@ -1,0 +1,47 @@
+name: CI
+
+# When should this pipeline run?
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+jobs:
+  # Job 1: run the unit tests
+  test:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: services/product-service
+    steps:
+      - name: Get the code
+        uses: actions/checkout@v6
+
+      - name: Install Python
+        uses: actions/setup-python@v6
+        with:
+          python-version: "3.12"
+
+      - name: Install dependencies
+        run: pip install -r requirements.txt -r requirements-dev.txt
+
+      - name: Run unit tests
+        run: pytest -v
+
+  # Job 2: build the Docker image (only if the tests passed)
+  build:
+    needs: test
+    runs-on: ubuntu-latest
+    steps:
+      - name: Get the code
+        uses: actions/checkout@v6
+
+      - name: Build Docker image
+        run: docker build -t product-service:${{ github.sha }} services/product-service
+
+      - name: Smoke test - start the container and call /health
+        run: |
+          docker run -d -p 8001:8000 --name product product-service:${{ github.sha }}
+          sleep 5
+          curl --fail http://localhost:8001/health
