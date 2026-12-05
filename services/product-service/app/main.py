@@ -14,7 +14,7 @@ class Product(BaseModel):
 # Temporary in-memory "database". We will replace this with a real database later.
 PRODUCTS = {
     1: Product(id=1, name="Wireless Mouse", price=499.0, stock=50),
-    2: Product(id=2, name="Mechanical Keyboard", price=1999.0, stock=20),
+    2: Product(id=2, name="Mechanical Keyboard", price=2499.0, stock=20),
     3: Product(id=3, name="USB-C Cable", price=199.0, stock=100),
 }
 
