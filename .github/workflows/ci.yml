@@ -1,14 +1,17 @@
-name: CI
+name: CI/CD
 
-# When should this pipeline run?
 on:
   push:
     branches: [main]
   pull_request:
     branches: [main]
 
+env:
+  AWS_REGION: us-east-1
+  ECR_REPOSITORY: product-service
+
 jobs:
-  # Job 1: run the unit tests
+  # ---------- Job 1: unit tests ----------
   test:
     runs-on: ubuntu-latest
     defaults:
@@ -29,7 +32,7 @@ jobs:
       - name: Run unit tests
         run: pytest -v
 
-  # Job 2: build the Docker image (only if the tests passed)
+  # ---------- Job 2: build, smoke test, push image ----------
   build:
     needs: test
     runs-on: ubuntu-latest
@@ -45,3 +48,68 @@ jobs:
           docker run -d -p 8001:8000 --name product product-service:${{ github.sha }}
           sleep 5
           curl --fail http://localhost:8001/health
+
+      - name: Configure AWS credentials
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        uses: aws-actions/configure-aws-credentials@v6
+        with:
+          aws-access-key-id: ${{ secrets.AWS_ACCESS_KEY_ID }}
+          aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+          aws-region: ${{ env.AWS_REGION }}
+
+      - name: Log in to Amazon ECR
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        id: ecr
+        uses: aws-actions/amazon-ecr-login@v2
+
+      - name: Push image to ECR
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        run: |
+          IMAGE=${{ steps.ecr.outputs.registry }}/$ECR_REPOSITORY:${{ github.sha }}
+          docker tag product-service:${{ github.sha }} $IMAGE
+          docker push $IMAGE
+
+  # ---------- Job 3: deploy to EC2 (only on push to main) ----------
+  deploy:
+    needs: build
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    steps:
+      - name: Configure AWS credentials
+        uses: aws-actions/configure-aws-credentials@v6
+        with:
+          aws-access-key-id: ${{ secrets.AWS_ACCESS_KEY_ID }}
+          aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+          aws-region: ${{ env.AWS_REGION }}
+
+      - name: Log in to Amazon ECR
+        id: ecr
+        uses: aws-actions/amazon-ecr-login@v2
+
+      - name: Deploy the new image on EC2
+        env:
+          REGISTRY: ${{ steps.ecr.outputs.registry }}
+          IMAGE: ${{ steps.ecr.outputs.registry }}/product-service:${{ github.sha }}
+          EC2_HOST: ${{ secrets.EC2_HOST }}
+          EC2_SSH_KEY: ${{ secrets.EC2_SSH_KEY }}
+        run: |
+          echo "$EC2_SSH_KEY" > key.pem
+          chmod 600 key.pem
+          ssh -o StrictHostKeyChecking=no -i key.pem ec2-user@$EC2_HOST "
+            aws ecr get-login-password --region $AWS_REGION | docker login --username AWS --password-stdin $REGISTRY &&
+            docker pull $IMAGE &&
+            (docker rm -f product || true) &&
+            docker run -d --name product --restart always -p 80:8000 $IMAGE
+          "
+          rm key.pem
+
+      - name: Verify the deployment
+        env:
+          EC2_HOST: ${{ secrets.EC2_HOST }}
+        run: |
+          for i in $(seq 1 10); do
+            curl --fail "http://$EC2_HOST/health" && exit 0
+            sleep 3
+          done
+          echo "Deployment health check failed"
+          exit 1
